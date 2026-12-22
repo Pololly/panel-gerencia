@@ -4,7 +4,30 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Panel de Gerencia — Logística Equipel</title>
+<script>try{if(window.localStorage.getItem("pg-pin-v1"))document.documentElement.classList.add("pg-bloq");}catch(e){}</script>
 <style>
+  /* ---- Bloqueo con clave ---- */
+  html.pg-bloq body > *:not(#pgBloqueo){display:none !important;}
+  html:not(.pg-bloq) #pgBloqueo{display:none;}
+  #pgBloqueo{position:fixed;inset:0;z-index:100000;background:#2F2F2E;display:flex;align-items:center;justify-content:center;font-family:'Segoe UI',Arial,sans-serif;color:#fff;overflow:auto;padding:16px;}
+  #pgBloqueo .pg-caja{width:min(320px,92vw);text-align:center;margin:auto;}
+  #pgBloqueo .pg-tag{font-size:11px;letter-spacing:.12em;color:#E87722;font-weight:700;}
+  #pgBloqueo h1{font-size:22px;margin:4px 0 2px;}
+  #pgBloqueo .pg-sub{font-size:13px;color:#BDBBB4;}
+  .pg-puntos{display:flex;gap:14px;justify-content:center;margin:20px 0 8px;}
+  .pg-punto{width:14px;height:14px;border-radius:50%;border:2px solid #E87722;}
+  .pg-punto.lleno{background:#E87722;}
+  .pg-puntos.mal{animation:pgSacudir .35s;}
+  @keyframes pgSacudir{0%,100%{transform:translateX(0)}20%{transform:translateX(-10px)}40%{transform:translateX(10px)}60%{transform:translateX(-8px)}80%{transform:translateX(8px)}}
+  .pg-msg{min-height:20px;font-size:14px;color:#F5C542;margin-bottom:4px;}
+  .pg-teclado{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:10px;}
+  .pg-tecla{font:inherit;font-size:24px;padding:14px 0;border-radius:12px;border:1px solid #5A5A58;background:#3A3A39;color:#fff;cursor:pointer;touch-action:manipulation;}
+  .pg-tecla:active{background:#E87722;}
+  .pg-tecla:disabled{opacity:.35;cursor:default;}
+  .pg-tecla.vacia{visibility:hidden;}
+  .pg-olvide{background:none;border:none;color:#BDBBB4;text-decoration:underline;cursor:pointer;font:inherit;font-size:13px;margin-top:16px;}
+  .pg-olv input{width:100%;font:inherit;padding:10px;border-radius:8px;border:1px solid #5A5A58;background:#3A3A39;color:#fff;box-sizing:border-box;margin:8px 0;font-size:16px;}
+  .pg-olv .pg-tecla{font-size:15px;padding:10px 14px;margin:4px;}
   :root{
     --naranja:#E87722;
     --gris:#646463;
@@ -625,6 +648,7 @@
         <span class="guardado" id="guardadoIndicador">Guardado ✓</span>
         <button class="btn" id="btnGuardar">Guardar</button>
         <button class="btn" id="btnNube">☁ Conectar</button>
+        <button class="btn" id="btnClave">🔒 Clave</button>
         <button class="btn naranja" id="btnNovedades">Pegar novedades</button>
         <button class="btn" id="btnExportar">Exportar copia</button>
         <label class="btn" style="cursor:pointer;margin:0;">Importar copia
@@ -4057,6 +4081,201 @@ document.querySelectorAll('.navitem').forEach(item => {
 window.addEventListener('beforeunload', () => {
   if(!usaStorageClaude && state){ try{ window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }catch(e){} }
 });
+
+/* ---------- Bloqueo con clave de 4 digitos (bloqueo de pantalla de este dispositivo) ---------- */
+const PIN_KEY = 'pg-pin-v1', PIN_FALLOS = 'pg-pin-fallos';
+const pinB64 = (u8) => btoa(String.fromCharCode.apply(null, Array.from(u8)));
+const pinB64d = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+function pinCfg(){ try{ const c = JSON.parse(window.localStorage.getItem(PIN_KEY) || 'null'); return c && c.s && c.h ? c : null; }catch(e){ return null; } }
+function pinGuardarCfg(c){ try{ window.localStorage.setItem(PIN_KEY, JSON.stringify(c)); }catch(e){} }
+async function pinHash(pin, saltB64){
+  const km = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name:'PBKDF2', hash:'SHA-256', salt:pinB64d(saltB64), iterations:150000 }, km, 256);
+  return pinB64(new Uint8Array(bits));
+}
+async function pinCrear(pin, ajustes){
+  const salt = pinB64(crypto.getRandomValues(new Uint8Array(16)));
+  const c = Object.assign({ min:5, foco:30 }, ajustes || {}, { s:salt, h:await pinHash(pin, salt) });
+  pinGuardarCfg(c); return c;
+}
+async function pinOk(pin){ const c = pinCfg(); return !!c && (await pinHash(pin, c.s)) === c.h; }
+function pinFallosLeer(){ try{ const f = JSON.parse(window.localStorage.getItem(PIN_FALLOS) || 'null'); return f && typeof f.n === 'number' ? f : { n:0, hasta:0 }; }catch(e){ return { n:0, hasta:0 }; } }
+function pinFallosGuardar(f){ try{ if(f) window.localStorage.setItem(PIN_FALLOS, JSON.stringify(f)); else window.localStorage.removeItem(PIN_FALLOS); }catch(e){} }
+
+const bloq = { activo:false, entrada:'', verif:false, ultAct:Date.now(), focoDesde:0, tRep:null, olvide:false };
+
+function pinPantalla(){
+  let ov = $('pgBloqueo'); if(ov) return ov;
+  ov = h('div', { id:'pgBloqueo', class:'no-print' });
+  const teclas = [1,2,3,4,5,6,7,8,9,'',0,'⌫'].map(t => h('button', { type:'button', class:'pg-tecla' + (t === '' ? ' vacia' : ''), 'data-t':String(t), onclick:() => { if(t === '⌫') pinBorrar(); else if(t !== '') pinTecla(String(t)); } }, String(t)));
+  ov.appendChild(h('div', { class:'pg-caja', id:'pgCaja' },
+    h('div', { class:'pg-tag' }, 'EQUIPEL · LOGÍSTICA'),
+    h('h1', null, 'Panel de Gerencia'),
+    h('div', { class:'pg-sub' }, 'Ingresá tu clave de 4 dígitos'),
+    h('div', { class:'pg-puntos', id:'pgPuntos' }, [0,1,2,3].map(() => h('span', { class:'pg-punto' }))),
+    h('div', { class:'pg-msg', id:'pgMsg' }),
+    h('div', { class:'pg-teclado', id:'pgTeclado' }, teclas),
+    h('button', { type:'button', class:'pg-olvide', onclick:pinOlvide }, 'Olvidé mi clave')));
+  document.body.appendChild(ov);
+  return ov;
+}
+function pinRepintar(){
+  const pts = document.querySelectorAll('#pgPuntos .pg-punto');
+  pts.forEach((p, i) => p.classList.toggle('lleno', i < bloq.entrada.length));
+  const f = pinFallosLeer(), resta = Math.ceil((f.hasta - Date.now()) / 1000), msg = $('pgMsg');
+  const espera = resta > 0;
+  document.querySelectorAll('#pgTeclado .pg-tecla').forEach(b => { b.disabled = espera || bloq.verif; });
+  if(msg && espera) msg.textContent = 'Demasiados intentos. Esperá ' + (resta >= 60 ? Math.ceil(resta / 60) + ' min' : resta + ' s') + '.';
+  else if(msg && msg.dataset.fijo !== '1') msg.textContent = '';
+  if(espera && !bloq.tRep) bloq.tRep = setInterval(pinRepintar, 1000);
+  if(!espera && bloq.tRep){ clearInterval(bloq.tRep); bloq.tRep = null; if(msg) msg.textContent = ''; }
+}
+function pinMsg(t, fijo){ const m = $('pgMsg'); if(m){ m.textContent = t; m.dataset.fijo = fijo ? '1' : ''; } }
+function bloquear(){
+  if(!pinCfg() || bloq.activo) return;
+  bloq.activo = true; bloq.entrada = ''; bloq.olvide = false;
+  document.documentElement.classList.add('pg-bloq');
+  try{ if(document.activeElement && document.activeElement.blur) document.activeElement.blur(); }catch(e){}
+  pinPantalla();
+  const caja = $('pgCaja'); if(caja && caja.dataset.olv){ pinVolverTeclado(); }
+  pinMsg('', false); pinRepintar();
+}
+function desbloquear(){
+  bloq.activo = false; bloq.entrada = ''; bloq.ultAct = Date.now(); bloq.focoDesde = 0;
+  if(bloq.tRep){ clearInterval(bloq.tRep); bloq.tRep = null; }
+  document.documentElement.classList.remove('pg-bloq');
+  pinFallosGuardar(null);
+}
+function pinTecla(d){
+  if(!bloq.activo || bloq.verif || bloq.entrada.length >= 4) return;
+  const f = pinFallosLeer(); if(f.hasta > Date.now()) return;
+  bloq.entrada += d; pinMsg('', false); pinRepintar();
+  if(bloq.entrada.length === 4) pinVerificar();
+}
+function pinBorrar(){ if(!bloq.activo || bloq.verif) return; bloq.entrada = bloq.entrada.slice(0, -1); pinRepintar(); }
+async function pinVerificar(){
+  const pin = bloq.entrada; bloq.verif = true; pinRepintar();
+  let ok = false;
+  try{ ok = await pinOk(pin); }catch(e){ ok = false; }
+  bloq.verif = false;
+  if(ok){ desbloquear(); return; }
+  const f = pinFallosLeer(); f.n++;
+  if(f.n % 3 === 0) f.hasta = Date.now() + Math.min(30 * Math.pow(2, f.n / 3 - 1), 900) * 1000;
+  pinFallosGuardar(f);
+  bloq.entrada = '';
+  const pts = $('pgPuntos'); if(pts){ pts.classList.remove('mal'); void pts.offsetWidth; pts.classList.add('mal'); }
+  pinMsg('Clave incorrecta.', true); pinRepintar();
+  setTimeout(() => { const m = $('pgMsg'); if(m && m.textContent === 'Clave incorrecta.'){ pinMsg('', false); pinRepintar(); } }, 1800);
+}
+function pinVolverTeclado(){
+  const caja = $('pgCaja'); if(!caja) return;
+  const olv = caja.querySelector('.pg-olv'); if(olv) olv.remove();
+  delete caja.dataset.olv;
+  caja.querySelectorAll('.pg-puntos,.pg-msg,.pg-teclado,.pg-olvide,.pg-sub').forEach(e => { e.style.display = ''; });
+  bloq.olvide = false;
+}
+function pinOlvide(){
+  const caja = $('pgCaja'); if(!caja || caja.dataset.olv) return;
+  caja.dataset.olv = '1'; bloq.olvide = true;
+  caja.querySelectorAll('.pg-puntos,.pg-msg,.pg-teclado,.pg-olvide,.pg-sub').forEach(e => { e.style.display = 'none'; });
+  const c = nube.cfg;
+  const vol = h('button', { type:'button', class:'pg-tecla', onclick:pinVolverTeclado }, 'Volver');
+  let cuerpo;
+  if(c){
+    const inp = h('input', { type:'password', placeholder:'Clave de cifrado de la nube', autocomplete:'off' });
+    const m = h('div', { class:'pg-msg' });
+    const ok = h('button', { type:'button', class:'pg-tecla', onclick:() => {
+      if(inp.value && inp.value === c.clave){ try{ window.localStorage.removeItem(PIN_KEY); }catch(e){} desbloquear(); pintarBotonClave(); aviso('Se quitó la clave de acceso. Creá una nueva con el botón 🔒 Clave.'); }
+      else m.textContent = 'La clave de cifrado no coincide.';
+    } }, 'Quitar clave de acceso');
+    cuerpo = h('div', { class:'pg-olv' }, h('div', { class:'pg-sub', style:'margin-top:14px' }, 'Para restablecer la clave de acceso, escribí la clave de cifrado de la nube (la de GitHub).'), inp, m, ok, vol);
+  }else{
+    cuerpo = h('div', { class:'pg-olv' }, h('div', { class:'pg-sub', style:'margin-top:14px;line-height:1.5' }, 'Este dispositivo no está conectado a la nube, así que no hay forma de restablecer la clave desde acá. Tus datos siguen en la copia que exportaste o en el archivo de datos de la carpeta (panel-gerencia-datos.json). Si necesitás volver a entrar, borrá los datos de este sitio desde la configuración del navegador y volvé a importar esa copia.'), vol);
+  }
+  caja.appendChild(cuerpo);
+}
+function pinRevisar(){
+  const c = pinCfg(); if(!c || bloq.activo) return;
+  const ahora = Date.now();
+  if(c.min > 0 && ahora - bloq.ultAct > c.min * 60000){ bloquear(); return; }
+  if(bloq.focoDesde && c.foco >= 0 && ahora - bloq.focoDesde >= c.foco * 1000) bloquear();
+}
+function pinPerdioFoco(){
+  if(!bloq.focoDesde) bloq.focoDesde = Date.now();
+  const c = pinCfg(); if(c && c.foco === 0) bloquear();
+}
+function pinVolvioFoco(){
+  if(document.hidden) return;
+  pinRevisar();
+  bloq.focoDesde = 0;
+}
+function pinVigia(){
+  ['pointerdown','keydown','touchstart','wheel','mousemove'].forEach(ev => document.addEventListener(ev, () => { if(!bloq.activo) bloq.ultAct = Date.now(); }, { capture:true, passive:true }));
+  document.addEventListener('keydown', (e) => {
+    if(!bloq.activo) return;
+    const t = e.target;
+    if(bloq.olvide && t && t.tagName === 'INPUT') return;
+    if(/^[0-9]$/.test(e.key)){ e.preventDefault(); e.stopPropagation(); if(!bloq.olvide) pinTecla(e.key); }
+    else if(e.key === 'Backspace'){ e.preventDefault(); e.stopPropagation(); if(!bloq.olvide) pinBorrar(); }
+  }, true);
+  window.addEventListener('blur', pinPerdioFoco);
+  window.addEventListener('focus', pinVolvioFoco);
+  document.addEventListener('visibilitychange', () => { if(document.hidden) pinPerdioFoco(); else pinVolvioFoco(); });
+  window.addEventListener('pageshow', pinVolvioFoco);
+  setInterval(pinRevisar, 2000);
+}
+function pintarBotonClave(){ const b = $('btnClave'); if(b) b.textContent = pinCfg() ? '🔒 Clave ✓' : '🔒 Clave'; }
+function abrirClave(){
+  const c = pinCfg();
+  const fondo = h('div', { class:'modal-fondo no-print' });
+  const cerrar = () => fondo.remove();
+  fondo.onclick = (e) => { if(e.target === fondo) cerrar(); };
+  const inp = (rot, ph) => h('input', { type:'password', inputmode:'numeric', maxlength:'4', placeholder:ph, 'aria-label':rot, autocomplete:'off', style:'width:100%;font:inherit;font-size:16px;text-align:center;padding:8px;border:1px solid #D8D6D0;border-radius:8px;box-sizing:border-box;margin:2px 0 8px' });
+  const iAct = c ? inp('Clave actual', 'Clave actual') : null, iN = inp('Clave nueva', c ? 'Nueva clave (dejalo vacío para no cambiarla)' : 'Elegí una clave de 4 dígitos'), iR = inp('Repetir la clave nueva', 'Repetí la clave nueva');
+  const sel = (ops, val) => { const s = h('select', { style:'font:inherit;padding:6px 8px;border:1px solid #D8D6D0;border-radius:8px;margin-left:6px' }, ops.map(o => h('option', { value:String(o[0]) }, o[1]))); s.value = String(val); return s; };
+  const sMin = sel([[1,'1 minuto'],[2,'2 minutos'],[5,'5 minutos'],[10,'10 minutos'],[15,'15 minutos'],[30,'30 minutos'],[0,'Nunca']], c ? c.min : 5);
+  const sFoco = sel([[0,'Enseguida'],[30,'A los 30 segundos'],[120,'A los 2 minutos'],[-1,'Nunca']], c ? c.foco : 30);
+  const msg = h('div', { style:'font-size:13px;min-height:18px;margin:4px 0 8px;color:#B3261E' });
+  const err = (t) => { msg.style.color = '#B3261E'; msg.textContent = t; };
+  const bG = h('button', { class:'btn naranja', onclick:async () => {
+    const nuevo = iN.value, rep = iR.value, aj = { min:Number(sMin.value), foco:Number(sFoco.value) };
+    if(!c){
+      if(!/^\d{4}$/.test(nuevo)){ err('La clave tiene que ser de 4 números.'); return; }
+      if(nuevo !== rep){ err('Las dos claves no coinciden.'); return; }
+      bG.disabled = true; await pinCrear(nuevo, aj); bloq.ultAct = Date.now(); pintarBotonClave(); cerrar(); aviso('Clave activada. Se bloquea sola por inactividad o al perder el foco.'); return;
+    }
+    if(nuevo || rep){
+      if(!/^\d{4}$/.test(iAct.value) || !(await pinOk(iAct.value))){ err('La clave actual no es correcta.'); return; }
+      if(!/^\d{4}$/.test(nuevo)){ err('La clave nueva tiene que ser de 4 números.'); return; }
+      if(nuevo !== rep){ err('Las dos claves nuevas no coinciden.'); return; }
+      bG.disabled = true; await pinCrear(nuevo, aj); cerrar(); aviso('Clave cambiada.'); return;
+    }
+    pinGuardarCfg(Object.assign({}, c, aj)); cerrar(); aviso('Ajustes guardados.');
+  } }, c ? 'Guardar cambios' : 'Activar clave');
+  const botones = [bG];
+  if(c){
+    botones.push(h('button', { class:'btn', onclick:() => { cerrar(); bloquear(); } }, 'Bloquear ahora'));
+    botones.push(h('button', { class:'btn', onclick:async () => {
+      if(!/^\d{4}$/.test(iAct.value) || !(await pinOk(iAct.value))){ err('Para quitar la clave, escribí la clave actual.'); return; }
+      try{ window.localStorage.removeItem(PIN_KEY); }catch(e){} pinFallosGuardar(null); pintarBotonClave(); cerrar(); aviso('Se quitó la clave de acceso.');
+    } }, 'Quitar clave'));
+  }
+  fondo.appendChild(h('div', { class:'modal', style:'max-width:460px' },
+    h('h3', null, '🔒 Clave de acceso'),
+    h('p', { style:'font-size:13px;line-height:1.5;margin:0 0 10px' }, 'Bloquea la pantalla de este dispositivo y pide la clave para volver a ver el panel. Es un bloqueo de pantalla para que nadie mire por encima del hombro: no es un cifrado. Cada dispositivo (PC y celular) tiene su propia clave.'),
+    iAct, iN, iR,
+    h('div', { style:'font-size:13.5px;margin:6px 0' }, 'Bloquear por inactividad:', sMin),
+    h('div', { style:'font-size:13.5px;margin:6px 0 10px' }, 'Bloquear al salir de la pestaña o la app:', sFoco),
+    msg,
+    h('div', { style:'display:flex;gap:8px;flex-wrap:wrap' }, botones),
+    h('div', { style:'display:flex;justify-content:flex-end;margin-top:12px' }, h('button', { class:'btn', onclick:cerrar }, 'Cerrar'))));
+  document.body.appendChild(fondo);
+  setTimeout(() => (iAct || iN).focus(), 50);
+}
+$('btnClave').onclick = abrirClave;
+pintarBotonClave();
+pinVigia();
+if(pinCfg()) bloquear();
 
 cargar();
 })();
